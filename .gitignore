@@ -1,0 +1,6 @@
+build/
+.DS_Store
+*.bin
+*.gguf
+*.wav
+*.log
