@@ -26,12 +26,21 @@ enum AudioRecorderError: LocalizedError {
 private final class PCMBufferStore: @unchecked Sendable {
     private let lock = NSLock()
     private var samples = Data()
+    private var pendingFlush = Data()
     private var peak: Float = 0
     private var lastLevelReportTime: TimeInterval = 0
+    private let checkpointURL: URL?
+    private let flushQueue = DispatchQueue(label: "dev.persianflow.pcm-flush", qos: .utility)
+    private let flushThresholdBytes = 48_000 // ~1.5s of 16kHz 16-bit mono PCM
+
+    init(checkpointURL: URL? = nil) {
+        self.checkpointURL = checkpointURL
+    }
 
     func reset() {
         lock.lock()
         samples.removeAll(keepingCapacity: true)
+        pendingFlush.removeAll(keepingCapacity: true)
         peak = 0
         lastLevelReportTime = 0
         lock.unlock()
@@ -50,8 +59,18 @@ private final class PCMBufferStore: @unchecked Sendable {
         }
         let rms = frameCount > 0 ? Float(sqrt(sumSq / Double(frameCount))) : 0
 
+        let rawPtr = UnsafeRawPointer(int16Ptr).assumingMemoryBound(to: UInt8.self)
+        var chunkToFlush: Data?
+
         lock.lock()
-        samples.append(UnsafeRawPointer(int16Ptr).assumingMemoryBound(to: UInt8.self), count: byteCount)
+        samples.append(rawPtr, count: byteCount)
+        if checkpointURL != nil {
+            pendingFlush.append(rawPtr, count: byteCount)
+            if pendingFlush.count >= flushThresholdBytes {
+                chunkToFlush = pendingFlush
+                pendingFlush = Data()
+            }
+        }
         if localPeak > peak { peak = localPeak }
         let now = ProcessInfo.processInfo.systemUptime
         let shouldReport = (now - lastLevelReportTime) >= 0.04
@@ -59,6 +78,12 @@ private final class PCMBufferStore: @unchecked Sendable {
             lastLevelReportTime = now
         }
         lock.unlock()
+
+        if let chunk = chunkToFlush, let url = checkpointURL {
+            flushQueue.async {
+                Self.appendToDisk(chunk, url: url)
+            }
+        }
 
         return (rms, shouldReport)
     }
@@ -68,11 +93,38 @@ private final class PCMBufferStore: @unchecked Sendable {
         let pcm = samples
         let peakVal = peak
         samples.removeAll(keepingCapacity: false)
+        pendingFlush.removeAll(keepingCapacity: false)
         lock.unlock()
+
+        if let url = checkpointURL {
+            flushQueue.sync {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
 
         let duration = Double(pcm.count) / Double(sampleRate * 2)
         let wav = WAVEncoder.wrap(pcmData: pcm, sampleRate: sampleRate, channels: 1, bitsPerSample: 16)
         return RecordedClip(wavData: wav, durationSeconds: duration, peakLevel: peakVal)
+    }
+
+    func discardCheckpoint() {
+        reset()
+        if let url = checkpointURL {
+            flushQueue.sync {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    private static func appendToDisk(_ data: Data, url: URL) {
+        if FileManager.default.fileExists(atPath: url.path),
+           let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 }
 
@@ -113,10 +165,11 @@ private extension Data {
 /// isolation checks into CoreAudio's realtime tap callback.
 private final class AudioCaptureSession: @unchecked Sendable {
     private let engine = AVAudioEngine()
-    private let store = PCMBufferStore()
+    private let store: PCMBufferStore
     let inputSampleRate: Double
 
-    init(onLevel: @escaping @Sendable (Float) -> Void) throws {
+    init(checkpointURL: URL?, onLevel: @escaping @Sendable (Float) -> Void) throws {
+        self.store = PCMBufferStore(checkpointURL: checkpointURL)
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
 
@@ -179,7 +232,7 @@ private final class AudioCaptureSession: @unchecked Sendable {
     func cancel() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        store.reset()
+        store.discardCheckpoint()
     }
 }
 
@@ -207,14 +260,14 @@ final class AudioRecorder {
         }
     }
 
-    func start() throws {
+    func start(checkpointURL: URL? = nil) throws {
         guard Self.authorizationStatus == .authorized else {
             throw AudioRecorderError.permissionDenied
         }
 
         cancel()
 
-        let capturedSession = try AudioCaptureSession { [weak self] level in
+        let capturedSession = try AudioCaptureSession(checkpointURL: checkpointURL) { [weak self] level in
             Task { @MainActor [weak self] in
                 self?.onAudioLevel?(level)
             }

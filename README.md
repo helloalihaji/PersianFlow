@@ -11,7 +11,9 @@ Powered by [`givia/whisper-large-v3-turbo-persian`](https://huggingface.co/givia
 - **Natural Colloquial Persian**: Preserves spoken Persian («نمی‌دونم»، «میشه»، «داره»), half-spaces (نیم‌فاصله), and punctuation («،», «.», «؟»).
 - **Minimal Floating Voice Pill**: Non-activating dark capsule (`NSPanel`) with live 5-bar green voice waveform visible across all macOS Spaces and full-screen windows without stealing focus.
 - **Flexible Trigger Modes**: Switch between **Hold to Talk**, **Single-Click Toggle**, or optional **Double-Tap for Hands-Free**, and choose from `Right ⌘`, `Right ⌥`, `Left ⌥`, `Right ⌃`, or `Fn / Globe` in the Menu Bar.
-- **Clipboard Preservation**: Snapshots `NSPasteboard` (skipping password-manager concealed items), pastes transiently without polluting clipboard managers, and restores your prior clipboard automatically.
+- **Zero-Loss Transcript Vault & Crash Recovery**: Streams live recording checkpoints to disk every ~1.5s, persists the complete `.wav` file before transcription, saves up to 50 transcripts permanently in `~/Library/Application Support/PersianFlow/history.json`, keeps the last 20 audio recordings for 1-click Retry, and automatically recovers & transcribes any recording interrupted by a crash or restart.
+- **Instant Menu Bar History & Searchable Vault Window**: Access **Copy Last Transcript**, your latest 6 transcripts with live status/retry directly at the top of the Menu Bar, or open the full RTL-friendly searchable **Transcript Vault** window.
+- **Clipboard Preservation**: Snapshots `NSPasteboard` (skipping password-manager concealed items), pastes transiently into your active app without polluting clipboard managers, and restores your prior clipboard automatically.
 - **Audio & Video File Transcription**: Pick any `.mp3`, `.m4a`, `.wav`, `.ogg`, or `.mp4` file from the Menu Bar (`Transcribe Audio/Video File…`) to transcribe locally via `ffmpeg` + `whisper-server` and copy the result.
 - **Native Swift 6**: Compiled directly with `swiftc` against macOS system frameworks — no Electron, no Python runtime required for dictation.
 
@@ -69,7 +71,7 @@ Right ⌘ Hold ─► HotkeyMonitor (NSEvent flagsChanged, IOKit device masks)
 ## Privacy
 
 - **100% Offline & Local**: Microphone audio never leaves your Mac. Zero telemetry, zero analytics, and zero network requests during dictation (network is used only once during initial model download from Hugging Face).
-- **In-Memory History**: Recent transcripts (last 10 items) live only in memory and clear on quit. The rotating debug log (`~/Library/Logs/PersianFlow.log`) records timings and character counts rather than spoken text.
+- **Local Transcript Vault**: Saved transcripts (`~/Library/Application Support/PersianFlow/history.json`, up to 50 entries) and recent audio backups (`recordings/`, last 20 `.wav` files) remain strictly on your Mac and can be cleared anytime from the History window or `./uninstall.sh --remove-model`. The rotating debug log (`~/Library/Logs/PersianFlow.log`) records timings and character counts rather than spoken text.
 
 ## Development & Testing
 

@@ -163,12 +163,33 @@ final class WhisperEngine {
         pkill.waitUntilExit()
     }
 
+    func transcribeWithAutoRetry(wavData: Data, language: String) async throws -> String {
+        do {
+            return try await transcribe(wavData: wavData, language: language)
+        } catch WhisperEngineError.emptyTranscript {
+            throw WhisperEngineError.emptyTranscript
+        } catch {
+            FlowLog.write("Transcribe attempt 1 failed (\(error.localizedDescription)); restarting whisper-server and retrying once…")
+            restart()
+            let healthy = await waitForHealthy(timeoutSeconds: 30)
+            guard healthy else { throw error }
+            isReady = true
+            isStarting = false
+            return try await transcribe(wavData: wavData, language: language)
+        }
+    }
+
     func transcribe(wavData: Data, language: String) async throws -> String {
         if !isReady {
             if !isStarting {
                 startIfNeeded()
             }
-            throw WhisperEngineError.serverNotReady
+            let healthy = await waitForHealthy(timeoutSeconds: 30)
+            guard healthy else {
+                throw WhisperEngineError.serverNotReady
+            }
+            isReady = true
+            isStarting = false
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
@@ -194,7 +215,7 @@ final class WhisperEngine {
 
         var request = URLRequest(url: baseURL.appendingPathComponent("inference"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 120
+        request.timeoutInterval = 600
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
 

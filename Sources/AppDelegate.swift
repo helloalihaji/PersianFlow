@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let coordinator = FlowCoordinator()
+    private let historyWindow = HistoryWindowController()
     private var statusItem: NSStatusItem?
     private var permissionRetryTimer: Timer?
     private var activityToken: NSObjectProtocol?
@@ -20,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let trusted = AXHelpers.isTrusted(prompt: false)
         let micStatus = AudioRecorder.authorizationStatus
-        FlowLog.write("PersianFlow launched (AXTrusted=\(trusted), Mic=\(micStatus.rawValue))")
+        FlowLog.write("PersianFlow launched (AXTrusted=\(trusted), Mic=\(micStatus.rawValue), SavedEntries=\(coordinator.store.entries.count))")
 
         setupStatusItem()
 
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionRetryTimer?.invalidate()
         permissionRetryTimer = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        historyWindow.close()
         coordinator.shutdown()
         if let token = activityToken {
             ProcessInfo.processInfo.endActivity(token)
@@ -92,7 +94,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        // Prompt once via system dialog on first launch so PersianFlow appears in Accessibility list
         _ = AXHelpers.isTrusted(prompt: true)
         updateStatusIcon(for: coordinator.state)
 
@@ -118,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch state {
         case .loadingModel:
             symbolName = "arrow.trianglehead.2.clockwise"
-        case .idle:
+        case .idle, .notice:
             let ready = coordinator.hotkeyMonitor.isRunning && AXHelpers.isTrusted() && coordinator.whisperEngine.isReady
             symbolName = ready ? "waveform.circle.fill" : "waveform.circle"
         case .recording:
@@ -158,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !engineReady {
             (statusText, dotColor) = ("Loading persian-v3-turbo…", .systemYellow)
         } else {
-            (statusText, dotColor) = ("Ready · \(settings.triggerMode.shortHint) \(settings.triggerKey.shortSymbol) (Persian Local)", .systemGreen)
+            (statusText, dotColor) = ("Ready · \(settings.triggerMode.shortHint) \(settings.triggerKey.shortSymbol)", .systemGreen)
         }
 
         let header = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
@@ -179,38 +180,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Trigger Key Submenu
-        let triggerItem = NSMenuItem(title: "Trigger Key: \(settings.triggerKey.title)", action: nil, keyEquivalent: "")
-        let triggerMenu = NSMenu()
-        for key in TriggerKey.allCases {
-            let item = NSMenuItem(title: key.title, action: #selector(selectTriggerKey(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = key.rawValue
-            item.state = (key == settings.triggerKey) ? .on : .off
-            triggerMenu.addItem(item)
+        // MARK: Top-Level Transcript Vault (Zero-Loss Access)
+
+        if let latest = coordinator.store.latestCompleted {
+            let copyLast = NSMenuItem(
+                title: "Copy Last Transcript (\(latest.text.count) chars · \(latest.formattedDuration))",
+                action: #selector(copyLastTranscript),
+                keyEquivalent: ""
+            )
+            copyLast.target = self
+            copyLast.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+            menu.addItem(copyLast)
         }
-        triggerItem.submenu = triggerMenu
-        menu.addItem(triggerItem)
 
-        // Trigger Mode Submenu
-        let modeItem = NSMenuItem(title: "Mode: \(settings.triggerMode.title)", action: nil, keyEquivalent: "")
-        let modeMenu = NSMenu()
-        for mode in TriggerMode.allCases {
-            let item = NSMenuItem(title: mode.title, action: #selector(selectTriggerMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            item.state = (mode == settings.triggerMode) ? .on : .off
-            modeMenu.addItem(item)
+        let openVault = NSMenuItem(
+            title: "Open Transcript History… (\(coordinator.store.entries.count))",
+            action: #selector(openTranscriptHistory),
+            keyEquivalent: ""
+        )
+        openVault.target = self
+        openVault.image = NSImage(systemSymbolName: "text.alignright", accessibilityDescription: nil)
+        menu.addItem(openVault)
+
+        let recentTop = Array(coordinator.store.entries.prefix(6))
+        if !recentTop.isEmpty {
+            menu.addItem(.separator())
+            let sectionTitle = NSMenuItem(title: "Recent Transcripts (click to copy / retry)", action: nil, keyEquivalent: "")
+            sectionTitle.isEnabled = false
+            menu.addItem(sectionTitle)
+
+            for entry in recentTop {
+                let item: NSMenuItem
+                switch entry.status {
+                case .completed:
+                    item = NSMenuItem(
+                        title: "[\(entry.formattedTime) · \(entry.formattedDuration)]  \(entry.shortPreview)",
+                        action: #selector(copyHistoryEntry(_:)),
+                        keyEquivalent: ""
+                    )
+                    item.representedObject = entry.text
+                    item.image = statusBadgeImage(color: .systemGreen)
+                case .transcribing:
+                    item = NSMenuItem(
+                        title: "[\(entry.formattedTime) · \(entry.formattedDuration)]  Transcribing…",
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    item.isEnabled = false
+                    item.image = statusBadgeImage(color: .systemYellow)
+                case .failed:
+                    item = NSMenuItem(
+                        title: "[\(entry.formattedTime) · \(entry.formattedDuration)]  Audio saved · Click to Retry",
+                        action: #selector(retryHistoryEntry(_:)),
+                        keyEquivalent: ""
+                    )
+                    item.representedObject = entry.id.uuidString
+                    item.image = statusBadgeImage(color: .systemOrange)
+                }
+                item.target = self
+                menu.addItem(item)
+            }
         }
-        modeItem.submenu = modeMenu
-        menu.addItem(modeItem)
-
-        menu.addItem(.separator())
-
-        menu.addItem(makeToggle("Double-Tap for Hands-Free", isOn: settings.doubleTapHandsFree, action: #selector(toggleDoubleTap)))
-        menu.addItem(makeToggle("Restore Previous Clipboard", isOn: settings.restoreClipboard, action: #selector(toggleRestoreClipboard)))
-        menu.addItem(makeToggle("Show Floating Indicator", isOn: settings.showHUD, action: #selector(toggleShowHUD)))
-        menu.addItem(makeToggle("Sound Feedback", isOn: settings.playSounds, action: #selector(togglePlaySounds)))
 
         menu.addItem(.separator())
 
@@ -225,54 +255,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Recent Transcripts Submenu
-        let historyItem = NSMenuItem(title: "Recent Transcripts", action: nil, keyEquivalent: "")
-        let historyMenu = NSMenu()
-        if coordinator.recentTranscripts.isEmpty {
-            let empty = NSMenuItem(title: "No transcripts yet", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            historyMenu.addItem(empty)
-        } else {
-            let hint = NSMenuItem(title: "Click an item to copy", action: nil, keyEquivalent: "")
-            hint.isEnabled = false
-            historyMenu.addItem(hint)
-            historyMenu.addItem(.separator())
-            for entry in coordinator.recentTranscripts {
-                let item = NSMenuItem(
-                    title: "\(entry.shortPreview)  (\(entry.targetAppName))",
-                    action: #selector(copyHistoryEntry(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = entry.text
-                historyMenu.addItem(item)
-            }
-            historyMenu.addItem(.separator())
-            let clearItem = NSMenuItem(title: "Clear History", action: #selector(clearHistory), keyEquivalent: "")
-            clearItem.target = self
-            historyMenu.addItem(clearItem)
+        // Settings Submenu (keeps main menu clean & focused on transcripts!)
+        let settingsItem = NSMenuItem(title: "Preferences", action: nil, keyEquivalent: "")
+        let settingsMenu = NSMenu()
+
+        let triggerItem = NSMenuItem(title: "Trigger Key: \(settings.triggerKey.title)", action: nil, keyEquivalent: "")
+        let triggerMenu = NSMenu()
+        for key in TriggerKey.allCases {
+            let item = NSMenuItem(title: key.title, action: #selector(selectTriggerKey(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key.rawValue
+            item.state = (key == settings.triggerKey) ? .on : .off
+            triggerMenu.addItem(item)
         }
-        historyItem.submenu = historyMenu
-        menu.addItem(historyItem)
+        triggerItem.submenu = triggerMenu
+        settingsMenu.addItem(triggerItem)
 
-        // Diagnostics Submenu
-        let diagItem = NSMenuItem(title: "Engine & Logs", action: nil, keyEquivalent: "")
-        let diagMenu = NSMenu()
+        let modeItem = NSMenuItem(title: "Mode: \(settings.triggerMode.title)", action: nil, keyEquivalent: "")
+        let modeMenu = NSMenu()
+        for mode in TriggerMode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(selectTriggerMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == settings.triggerMode) ? .on : .off
+            modeMenu.addItem(item)
+        }
+        modeItem.submenu = modeMenu
+        settingsMenu.addItem(modeItem)
 
+        settingsMenu.addItem(.separator())
+        settingsMenu.addItem(makeToggle("Double-Tap for Hands-Free", isOn: settings.doubleTapHandsFree, action: #selector(toggleDoubleTap)))
+        settingsMenu.addItem(makeToggle("Restore Previous Clipboard", isOn: settings.restoreClipboard, action: #selector(toggleRestoreClipboard)))
+        settingsMenu.addItem(makeToggle("Show Floating Indicator", isOn: settings.showHUD, action: #selector(toggleShowHUD)))
+        settingsMenu.addItem(makeToggle("Sound Feedback", isOn: settings.playSounds, action: #selector(togglePlaySounds)))
+
+        settingsMenu.addItem(.separator())
         let modelInfo = NSMenuItem(title: "Model: \(coordinator.whisperEngine.activeModelName)", action: nil, keyEquivalent: "")
         modelInfo.isEnabled = false
-        diagMenu.addItem(modelInfo)
+        settingsMenu.addItem(modelInfo)
+
+        let recordingsFolder = NSMenuItem(title: "Open Saved Recordings Folder", action: #selector(openRecordingsFolder), keyEquivalent: "")
+        recordingsFolder.target = self
+        settingsMenu.addItem(recordingsFolder)
 
         let restartItem = NSMenuItem(title: "Restart Whisper Engine", action: #selector(restartEngine), keyEquivalent: "")
         restartItem.target = self
-        diagMenu.addItem(restartItem)
+        settingsMenu.addItem(restartItem)
 
         let logItem = NSMenuItem(title: "Open Debug Log", action: #selector(openDebugLog), keyEquivalent: "")
         logItem.target = self
-        diagMenu.addItem(logItem)
+        settingsMenu.addItem(logItem)
 
-        diagItem.submenu = diagMenu
-        menu.addItem(diagItem)
+        settingsItem.submenu = settingsMenu
+        menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
@@ -296,6 +331,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func copyLastTranscript() {
+        guard let latest = coordinator.store.latestCompleted else { return }
+        coordinator.copyTextWithConfirmation(latest.text)
+    }
+
+    @objc private func openTranscriptHistory() {
+        historyWindow.show(coordinator: coordinator)
+    }
+
+    @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        coordinator.copyTextWithConfirmation(text)
+    }
+
+    @objc private func retryHistoryEntry(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let id = UUID(uuidString: raw) else { return }
+        coordinator.retryTranscription(entryID: id)
+    }
+
+    @objc private func openRecordingsFolder() {
+        NSWorkspace.shared.open(coordinator.store.recordingsDirectoryURL)
+    }
 
     @objc private func selectTriggerKey(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
@@ -349,15 +408,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if panel.runModal() == .OK, let url = panel.url {
             coordinator.transcribeFileAndCopy(url: url)
         }
-    }
-
-    @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
-        guard let text = sender.representedObject as? String else { return }
-        coordinator.pasteEngine.copyToClipboard(text)
-    }
-
-    @objc private func clearHistory() {
-        coordinator.clearHistory()
     }
 
     @objc private func restartEngine() {

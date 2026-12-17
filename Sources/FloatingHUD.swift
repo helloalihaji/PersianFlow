@@ -59,7 +59,7 @@ private struct FloatingHUDContentView: View {
     private var hasLabelText: Bool {
         switch model.state {
         case .recording, .idle: false
-        case .loadingModel, .transcribing, .error: true
+        case .loadingModel, .transcribing, .notice, .error: true
         }
     }
 
@@ -73,6 +73,10 @@ private struct FloatingHUDContentView: View {
                 .controlSize(.small)
                 .scaleEffect(0.8)
                 .frame(width: 14, height: 14)
+        case .notice:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(red: 0.22, green: 0.88, blue: 0.62))
         case .error:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -95,6 +99,12 @@ private struct FloatingHUDContentView: View {
             Text("Transcribing…")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.90))
+        case .notice(let message):
+            Text(message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.95))
+                .lineLimit(1)
+                .frame(maxWidth: 340, alignment: .leading)
         case .error(let message):
             Text(message)
                 .font(.system(size: 12.5, weight: .medium))
@@ -108,7 +118,7 @@ private struct FloatingHUDContentView: View {
 
     private var borderColor: Color {
         switch model.state {
-        case .recording:
+        case .recording, .notice:
             Color(red: 0.22, green: 0.88, blue: 0.62).opacity(0.45)
         case .loadingModel, .transcribing:
             Color.white.opacity(0.20)

@@ -116,6 +116,7 @@ enum FlowState: Equatable, Sendable {
     case idle
     case recording(handsFree: Bool)
     case transcribing
+    case notice(String)
     case error(String)
 
     var isActiveRecording: Bool {
@@ -126,23 +127,8 @@ enum FlowState: Equatable, Sendable {
     var isBusy: Bool {
         switch self {
         case .recording, .transcribing: true
-        case .loadingModel, .idle, .error: false
+        case .loadingModel, .idle, .notice, .error: false
         }
-    }
-}
-
-struct TranscriptEntry: Identifiable, Sendable {
-    let id = UUID()
-    let text: String
-    let timestamp: Date
-    let targetAppName: String
-    let durationSeconds: Double
-
-    var shortPreview: String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\n", with: " ")
-        if trimmed.count <= 48 { return trimmed }
-        return String(trimmed.prefix(45)) + "…"
     }
 }
 
@@ -235,6 +221,7 @@ final class FlowSettings {
 enum FlowLog {
     private static let lock = NSLock()
     private static let maxBytes: UInt64 = 1_048_576
+    nonisolated(unsafe) static var isEnabled: Bool = true
 
     static var logURL: URL {
         let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
@@ -243,6 +230,7 @@ enum FlowLog {
     }
 
     static func write(_ message: String) {
+        guard isEnabled else { return }
         lock.lock()
         defer { lock.unlock() }
 

@@ -9,9 +9,11 @@ enum VerifyPersianFlow {
     private static var failed = 0
 
     static func main() async {
+        FlowLog.isEnabled = false
         testTriggerKeyDefinitions()
         testTranscriptCleaning()
         testWAVEncoderHeader()
+        testTranscriptVaultAndCrashRecovery()
         await testHoldToTalkAndCmdFlipGuard()
         await testChordCancellation()
         await testEscapeCancelsRecording()
@@ -63,6 +65,38 @@ enum VerifyPersianFlow {
         expect(String(data: wav.subdata(in: 0..<4), encoding: .ascii) == "RIFF", "Starts with RIFF")
         expect(String(data: wav.subdata(in: 8..<12), encoding: .ascii) == "WAVE", "Contains WAVE marker")
         expect(String(data: wav.subdata(in: 36..<40), encoding: .ascii) == "data", "Contains data chunk header")
+    }
+
+    private static func testTranscriptVaultAndCrashRecovery() {
+        print("Transcript Vault & Crash Recovery:")
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("persianflow-vault-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = TranscriptStore(baseDirectory: tmpDir)
+        let id = UUID()
+        let wav = WAVEncoder.wrap(pcmData: Data(repeating: 0x02, count: 32_000), sampleRate: 16_000, channels: 1, bitsPerSample: 16)
+        let pending = store.savePendingRecording(id: id, wavData: wav, durationSeconds: 1.0, targetAppName: "Notes")
+        expect(pending.status == .transcribing, "New recording saved as pending before transcription")
+        expect(store.audioURL(for: pending) != nil, "WAV file persisted on disk before transcription")
+
+        // Simulate crash mid-transcription & cold restart
+        let reloaded = TranscriptStore(baseDirectory: tmpDir)
+        expect(reloaded.pendingRecoveryEntries().count == 1, "Reloaded store detects interrupted pending recording for auto-recovery")
+
+        // Simulate crash mid-live-recording with leftover .pcm stream checkpoint (1 second = 32000 bytes)
+        let liveID = UUID()
+        let pcmURL = reloaded.liveCheckpointURL(for: liveID)
+        try? Data(repeating: 0x03, count: 32_000).write(to: pcmURL)
+        let recoveredStore = TranscriptStore(baseDirectory: tmpDir)
+        let recoveredEntry = recoveredStore.entries.first { $0.id == liveID }
+        expect(recoveredEntry != nil && recoveredEntry?.status == .transcribing, "Interrupted live .pcm checkpoint auto-converted to recoverable entry")
+        expect(recoveredEntry.flatMap { recoveredStore.audioURL(for: $0) } != nil, "Recovered .pcm checkpoint converted to valid .wav on disk")
+
+        // Mark completed and verify persistence
+        recoveredStore.markCompleted(id: id, text: "سلام دنیا، تست ذخیره امن!")
+        let finalStore = TranscriptStore(baseDirectory: tmpDir)
+        expect(finalStore.latestCompleted?.text == "سلام دنیا، تست ذخیره امن!", "Completed transcript persisted permanently across restarts")
     }
 
     private static func testHoldToTalkAndCmdFlipGuard() async {

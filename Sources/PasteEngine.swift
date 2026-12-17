@@ -77,18 +77,28 @@ final class PasteEngine {
             return .copiedOnly(reason: "Copied (Secure Input active)")
         }
 
-        if let targetApp, targetApp.isTerminated {
+        // Prefer whichever app is currently focused when transcription finishes (unless it's PersianFlow itself),
+        // so long recordings paste right where the user's cursor currently is.
+        let currentFront = NSWorkspace.shared.frontmostApplication
+        let resolvedTarget: NSRunningApplication?
+        if let currentFront, currentFront.bundleIdentifier != Bundle.main.bundleIdentifier {
+            resolvedTarget = currentFront
+        } else {
+            resolvedTarget = targetApp
+        }
+
+        if let resolvedTarget, resolvedTarget.isTerminated {
             copyToClipboard(text)
-            return .copiedOnly(reason: "Copied (target app closed)")
+            return .copiedOnly(reason: "Copied · Saved in History")
         }
 
         let previousSnapshot = restoreClipboard ? snapshotClipboard() : nil
 
-        if let targetApp,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier != targetApp.processIdentifier {
-            targetApp.activate()
+        if let resolvedTarget,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier != resolvedTarget.processIdentifier {
+            resolvedTarget.activate()
             for _ in 0..<8 {
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetApp.processIdentifier {
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == resolvedTarget.processIdentifier {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(35))
@@ -99,11 +109,12 @@ final class PasteEngine {
         writeTransientString(text, to: pb)
         let pasteChangeCount = pb.changeCount
 
-        try? await Task.sleep(for: .milliseconds(35))
+        try? await Task.sleep(for: .milliseconds(45))
         sendCommandV()
 
         if restoreClipboard, let previousSnapshot {
-            try? await Task.sleep(for: .milliseconds(480))
+            let restoreDelayMs = text.count > 200 ? 1100 : 650
+            try? await Task.sleep(for: .milliseconds(restoreDelayMs))
             if NSPasteboard.general.changeCount == pasteChangeCount {
                 self.restoreClipboard(previousSnapshot)
             }
