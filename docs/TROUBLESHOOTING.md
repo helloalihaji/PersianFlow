@@ -31,7 +31,7 @@ If the model directory is empty, run:
 ./scripts/download-model.sh
 ```
 
-Then click the PersianFlow Menu Bar icon → **Engine & Logs → Restart Whisper Engine**.
+Then click the PersianFlow Menu Bar icon → **Preferences → Restart Whisper Engine**.
 
 ## 4. Text Copies to Clipboard Instead of Pasting
 
